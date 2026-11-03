@@ -396,78 +396,93 @@ const GraphEditor = () => {
   }, [])
 
   useEffect(() => {
+    let internalClipboardText = ''
+
     const typingTarget = (target: EventTarget | null) => {
       if (!target || !(target instanceof HTMLElement)) return null
       return target.closest('input, textarea, select, [contenteditable="true"]')
+    }
+
+    const copySelectedNodes = () => {
+      const g = useGraphStore.getState().graph
+      const selected = g.nodes.filter(n => n.selected)
+      if (selected.length === 0) return null
+      const idSet = new Set(selected.map(n => n.id))
+      const internalEdges = g.edges.filter(e => idSet.has(e.source) && idSet.has(e.target))
+      return JSON.stringify(buildClipboardPayload(selected, internalEdges))
+    }
+
+    const pasteNodes = (text: string) => {
+      try {
+        const payload = parseClipboardPayload(text)
+        const idMap = new Map<string, string>()
+        let seq = 0
+        const newNodes = payload.nodes.map(snapshot => {
+          const newId = `node_${Date.now()}_${seq++}_${Math.random().toString(36).slice(2, 8)}`
+          idMap.set(snapshot.id, newId)
+          const snap = {
+            ...snapshot,
+            id: newId,
+            position: { x: snapshot.position.x + 48, y: snapshot.position.y + 48 }
+          }
+          return createNodeFromSnapshot(snap)
+        }).filter((n): n is GraphNode => n != null)
+
+        const newEdges: Edge[] = payload.edges.map(e => {
+          const src = idMap.get(e.source)
+          const tgt = idMap.get(e.target)
+          if (!src || !tgt) return null
+          const raw = JSON.parse(JSON.stringify(e)) as Edge
+          return {
+            ...raw,
+            id: `e-${src}-${e.sourceHandle}-${tgt}-${e.targetHandle}`,
+            source: src,
+            target: tgt
+          }
+        }).filter((e): e is Edge => e != null)
+
+        const state = useGraphStore.getState()
+        state.pushSnapshot()
+        const cleared = state.graph.nodes.map(n => ({ ...n, selected: false }))
+        const withSel = newNodes.map(n => ({ ...n, selected: true }))
+        state.setGraph({
+          nodes: [...cleared, ...withSel],
+          edges: [...state.graph.edges, ...newEdges]
+        })
+        if (newNodes.length > 0) {
+          state.selectNode(newNodes[0].id)
+          state.selectEdge(null)
+        }
+        setTimeout(() => useGraphStore.getState().runShapeInference(), 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    // Clipboard events work on regular HTTP origins, unlike navigator.clipboard.
+    // Keep an in-memory copy as a final fallback for constrained browsers/webviews.
+    const handleCopy = (event: ClipboardEvent) => {
+      if (typingTarget(event.target)) return
+      const text = copySelectedNodes()
+      if (!text) return
+      internalClipboardText = text
+      if (event.clipboardData) {
+        event.clipboardData.setData('text/plain', text)
+        event.preventDefault()
+      }
+    }
+
+    const handlePaste = (event: ClipboardEvent) => {
+      if (typingTarget(event.target)) return
+      const text = event.clipboardData?.getData('text/plain') || internalClipboardText
+      if (text && pasteNodes(text)) event.preventDefault()
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (typingTarget(event.target)) return
 
       const mod = event.ctrlKey || event.metaKey
-
-      if (mod && (event.key === 'c' || event.key === 'C')) {
-        const g = useGraphStore.getState().graph
-        const selected = g.nodes.filter(n => n.selected)
-        if (selected.length === 0) return
-        const idSet = new Set(selected.map(n => n.id))
-        const internalEdges = g.edges.filter(e => idSet.has(e.source) && idSet.has(e.target))
-        const payload = buildClipboardPayload(selected, internalEdges)
-        event.preventDefault()
-        void navigator.clipboard.writeText(JSON.stringify(payload))
-        return
-      }
-
-      if (mod && (event.key === 'v' || event.key === 'V')) {
-        event.preventDefault()
-        void navigator.clipboard.readText().then(text => {
-          try {
-            const payload = parseClipboardPayload(text)
-            const idMap = new Map<string, string>()
-            let seq = 0
-            const newNodes = payload.nodes.map(snapshot => {
-              const newId = `node_${Date.now()}_${seq++}_${Math.random().toString(36).slice(2, 8)}`
-              idMap.set(snapshot.id, newId)
-              const snap = {
-                ...snapshot,
-                id: newId,
-                position: { x: snapshot.position.x + 48, y: snapshot.position.y + 48 }
-              }
-              return createNodeFromSnapshot(snap)
-            }).filter((n): n is GraphNode => n != null)
-
-            const newEdges: Edge[] = payload.edges.map(e => {
-              const src = idMap.get(e.source)
-              const tgt = idMap.get(e.target)
-              if (!src || !tgt) return null
-              const raw = JSON.parse(JSON.stringify(e)) as Edge
-              return {
-                ...raw,
-                id: `e-${src}-${e.sourceHandle}-${tgt}-${e.targetHandle}`,
-                source: src,
-                target: tgt
-              }
-            }).filter((e): e is Edge => e != null)
-
-            const state = useGraphStore.getState()
-            state.pushSnapshot()
-            const cleared = state.graph.nodes.map(n => ({ ...n, selected: false }))
-            const withSel = newNodes.map(n => ({ ...n, selected: true }))
-            state.setGraph({
-              nodes: [...cleared, ...withSel],
-              edges: [...state.graph.edges, ...newEdges]
-            })
-            if (newNodes.length > 0) {
-              state.selectNode(newNodes[0].id)
-              state.selectEdge(null)
-            }
-            setTimeout(() => useGraphStore.getState().runShapeInference(), 0)
-          } catch {
-            /* not our clipboard format */
-          }
-        })
-        return
-      }
 
       if (mod && event.key === 'z' && !event.shiftKey) {
         event.preventDefault()
@@ -524,8 +539,14 @@ const GraphEditor = () => {
       })
     }
 
+    window.addEventListener('copy', handleCopy)
+    window.addEventListener('paste', handlePaste)
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('copy', handleCopy)
+      window.removeEventListener('paste', handlePaste)
+      window.removeEventListener('keydown', handleKeyDown)
+    }
   }, [])
 
   return (
