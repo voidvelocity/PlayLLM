@@ -10,7 +10,9 @@ PlayLLM 是一个基于 React + TypeScript 的可视化计算图编辑器，支�
 - 模型结构分析与文档化
 - 教学演示与架构探索
 
-![PlayLLM Screenshot](docs/playllm.jpeg)
+![PlayLLM UI1](docs/playllm.jpeg)
+
+![PlayLLM UI2](docs/playllm_ui.png)
 
 ### 功能特性
 
