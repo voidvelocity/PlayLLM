@@ -1,0 +1,2 @@
+cd playllm
+node server/index.mjs
